@@ -167,46 +167,48 @@ ${approvalUrl || '(请在已登录设备上批准)'}
     await sendMessage(message);
 }
 
-/**
- * 发送登录成功报告
- * @param {object} userData - 用户数据
- */
-export async function sendSuccessReport(userData) {
-    // 构建消息，只显示有效数据
-    let message = `✅ *M-TEAM 登录成功*\n\n`;
+// Telegram 旧版 Markdown 需要转义用户名中的下划线和 IP 中的星号等字符。
+function escapeMarkdown(value) {
+    return String(value).replace(/[_*`\[]/g, '\\$&');
+}
 
-    message += `👤 *用户名:* ${userData.username || 'Unknown'}\n`;
-
-    if (userData.level && userData.level !== 'N/A') {
-        message += `🏆 *等级:* ${userData.level}\n`;
+export function formatSuccessReport(userData, days, loginTime = new Date()) {
+    const lines = ['✅ *M-TEAM 登录成功*', ''];
+    const missing = [];
+    function addField(icon, label, value, required = false) {
+        if (value != null && value !== '') {
+            lines.push(`${icon} *${label}:* ${escapeMarkdown(value)}`);
+        } else if (required) {
+            missing.push(label);
+        }
     }
 
-    message += `\n`;
-    message += `📤 *上传量:* ${userData.uploaded || 'N/A'}\n`;
-    message += `📥 *下载量:* ${userData.downloaded || 'N/A'}\n`;
-    message += `📈 *分享率:* ${userData.ratio || 'N/A'}\n`;
-
-    message += `\n`;
-    message += `✨ *魔力值:* ${userData.bonus || 'N/A'}`;
-
-    if (userData.bonusPerHour && userData.bonusPerHour !== 'N/A') {
-        message += ` (⏱️ ${userData.bonusPerHour}/时)`;
-    }
-    message += `\n`;
-
-    if (userData.btClient && userData.btClient !== 'N/A') {
-        message += `💻 *客户端:* ${userData.btClient}\n`;
+    addField('👤', '用户名', userData.username, true);
+    addField('🏆', '等级', userData.level);
+    if (days != null) {
+        addField('🔥', '连续登录成功', `${days} 天`);
+    } else {
+        lines.push('⚠️ 连续登录记录保存失败，请检查数据目录权限。');
     }
 
-    if (userData.ipv4 && userData.ipv4 !== 'N/A') {
-        message += `🌐 *IPv4:* ${userData.ipv4}\n`;
-    }
+    lines.push('');
+    addField('📤', '上传量', userData.uploaded, true);
+    addField('📥', '下载量', userData.downloaded, true);
+    addField('📈', '分享率', userData.ratio, true);
+    const bonus = userData.bonusPerHour && userData.bonus != null && userData.bonus !== ''
+        ? `${userData.bonus} (⏱️ ${userData.bonusPerHour}/时)` : userData.bonus;
+    addField('✨', '魔力值', bonus, true);
+    addField('💻', '客户端', userData.btClient);
+    addField('🌐', 'IPv4', userData.ipv4);
 
-    message += `\n`;
-    message += userData.hasNewMessage ? '📬 *有新站内信!*\n' : '';
-    message += `⏰ ${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`;
+    if (missing.length) lines.push(`⚠️ 未获取到${missing.join('、')}，请检查站点个人资料页。`);
+    if (userData.hasNewMessage) lines.push('📬 *有新站内信!*');
+    lines.push('', `⏰ ${loginTime.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`);
+    return lines.join('\n');
+}
 
-    await sendMessage(message);
+export async function sendSuccessReport(userData, days, loginTime) {
+    await sendMessage(formatSuccessReport(userData, days, loginTime));
 }
 
 /**
