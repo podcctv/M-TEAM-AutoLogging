@@ -47,20 +47,18 @@ nano .env  # 或用其他编辑器
 
 ### 4. Docker 部署
 
-```bash
-# 构建并启动
-docker-compose up -d --build
+默认使用 GitHub Container Registry 发布的 `ghcr.io/podcctv/m-team-autologging:latest`。从旧版 `build: .` 配置切换时，在原目录更新 `docker-compose.yml`，保留 `.env` 和 `./data`。
 
-# 查看日志
-docker logs -f mteam-bot
+```bash
+# 拉取最新镜像并启动
+docker compose up -d --pull always
+
+# 确认正在运行的镜像并查看日志
+docker inspect --format '{{.Config.Image}}' mteam-bot
+docker compose logs -f mteam-bot
 ```
 
-> ⚠️ **注意**: 如果修改了代码，需要使用 `--no-cache` 强制重建：
->
-> ```bash
-> docker-compose build --no-cache
-> docker-compose up -d
-> ```
+如果已经手动拉取了镜像，可以直接运行 `docker compose up -d --pull never`。需要从本地源码构建时，将服务的 `image:` 行替换为 `build: .`，再执行 `docker compose up -d --build`。
 
 ### 5. 初次运行 (2FA)
 
@@ -126,16 +124,16 @@ SKIP_DELAY=true
 
 ```bash
 # 启动
-docker-compose up -d
+docker compose up -d
 
 # 停止
-docker-compose down
+docker compose down
 
 # 查看日志
 docker logs -f mteam-bot
 
-# 强制重建 (代码更新后)
-docker-compose build --no-cache && docker-compose up -d
+# 更新到最新发布的镜像
+docker compose up -d --pull always
 
 # 进入容器调试
 docker exec -it mteam-bot /bin/bash
@@ -147,7 +145,7 @@ docker exec -it mteam-bot /bin/bash
 
 ### Q: 为什么 `RUN_ON_START` 不生效？
 
-A: 请使用 `docker-compose build --no-cache` 强制重建镜像，确保使用最新代码。
+A: 确认 `.env` 中设置了 `RUN_ON_START=true`，然后执行 `docker compose up -d --force-recreate`，让容器重新读取配置。
 
 ### Q: 2FA 验证码总是超时？
 
