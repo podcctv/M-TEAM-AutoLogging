@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import config from './config.js';
 import telegram from './telegram.js';
+import { getProfile, observeProfile } from './profile.js';
 
 /**
  * 创建浏览器实例
@@ -76,9 +77,6 @@ async function getSessionState() {
     return null;
 }
 
-// ... (保持 tryLoginWithCookie, tryRestoreStorage 等辅助函数以备不时之需, 但主要逻辑已改变)
-// 为了兼容性，我们可以保留旧的提取函数，但 login 流程将主要使用 snapshot
-
 /**
  * 主登录流程
  */
@@ -102,25 +100,16 @@ export async function login() {
 
         // 创建页面
         page = await context.newPage();
+        observeProfile(page);
 
         // 3. 验证登录状态
         let isLoggedIn = false;
 
-        if (savedDoc) {
+        if (savedDoc?.cookies?.length || savedDoc?.origins?.length) {
             console.log('🔍 验证会话有效性...');
-            try {
-                await page.goto(config.MT_INDEX_URL, { waitUntil: 'networkidle' });
-
-                // 检查是否有效
-                if (await checkLoginStatus(page)) {
-                    console.log('✅ 会话有效，已无需登录');
-                    isLoggedIn = true;
-                } else {
-                    console.log('⚠️ 会话已失效，准备重新登录');
-                }
-            } catch (e) {
-                console.log('⚠️ 验证会话时出错:', e.message);
-            }
+            await page.goto(config.MT_INDEX_URL, { waitUntil: 'networkidle' });
+            isLoggedIn = await checkLoginStatus(page);
+            console.log(isLoggedIn ? '✅ 已确认登录会话有效' : '⚠️ 会话已失效，准备重新登录');
         }
 
         // 4. 如果未登录，执行登录流程
@@ -128,18 +117,18 @@ export async function login() {
             console.log('📍 访问登录页面...');
             await page.goto(config.MT_LOGIN_URL, { waitUntil: 'networkidle' });
 
+            assertSite(page);
             await performLogin(page);
+            assertSite(page);
 
             // 检查设备验证 和 2FA
             if (await checkDeviceApproval(page)) {
                 await handleDeviceApproval(page);
+                assertSite(page);
             }
             if (await check2FA(page)) {
                 await handle2FA(page);
             }
-
-            // 再次通过弹窗处理和检查
-            await handleAnnouncements(page);
 
             if (!(await checkLoginStatus(page))) {
                 throw new Error('登录验证失败');
@@ -147,33 +136,21 @@ export async function login() {
             console.log('✅ 登录成功');
         }
 
-        // 5. 统一提取状态 (storageState)
-        // 无论是否重新登录，都提取最新的状态
-        console.log('💾 提取浏览器完整状态 (Cookies + Storage)...');
-        const storageState = await context.storageState();
-
-        // 为了兼容旧的日志显示，提取一下统计信息
-        const cookiesCount = storageState.cookies ? storageState.cookies.length : 0;
-        const originsCount = storageState.origins ? storageState.origins.length : 0;
-        console.log(`📊 状态统计: Cookies(${cookiesCount}) + Origins(${originsCount})`);
-
-        return {
-            success: true,
-            storageState: JSON.stringify(storageState), // 返回完整的 storageState JSON 字符串
-            page,
-            browser,
-            context
-        };
-
+        return { success: true, page, browser, context };
     } catch (error) {
         console.error('❌ 登录失败:', error.message);
-        if (page) {
-            const screenshotPath = '/tmp/error_screenshot.png';
-            await page.screenshot({ path: screenshotPath, fullPage: true });
-            await telegram.sendErrorNotice(error.message, screenshotPath);
+        let screenshotPath;
+        if (page && new URL(page.url()).origin === config.MT_BASE_URL) {
+            try {
+                const file = '/tmp/error_screenshot.png';
+                await page.screenshot({ path: file, fullPage: true });
+                screenshotPath = file;
+            } catch (e) {
+                console.warn('⚠️ 无法截取错误页面:', e.message);
+            }
         }
         if (browser) await browser.close();
-        return { success: false, storageState: null, page: null, browser: null, context: null };
+        return { success: false, error: error.message, screenshotPath };
     }
 }
 
@@ -264,15 +241,14 @@ async function check2FA(page) {
 
     // 1. 如果已经登录成功，不需要 2FA
     // (防止首页出现包含 "验证" 字样的公告导致误判)
-    try {
-        if (await checkLoginStatus(page)) {
-            console.log('✅ 已检测到登录状态，无需 2FA');
-            return false;
-        }
-    } catch (e) { }
+    if (await checkLoginStatus(page)) {
+        console.log('✅ 已检测到登录状态，无需 2FA');
+        return false;
+    }
 
     // 2. 方法1: 通过选择器检查
     const tfaIndicators = [
+        '#otp-code',
         'input[placeholder*="6位"]',
         'input[placeholder*="验证码"]',
         'input[placeholder*="数字"]',
@@ -352,6 +328,7 @@ async function handle2FA(page) {
         }
 
         // 查找验证码输入框
+        assertSite(page);
         const inputElement = await findCodeInput(page);
         if (!inputElement) {
             // 关键修复：如果在输入验证码前，页面已经跳转或变成了公告，说明可能已经登录了
@@ -380,6 +357,7 @@ async function handle2FA(page) {
         await page.waitForTimeout(3000);
         await page.waitForLoadState('networkidle');
 
+        assertSite(page);
         // 关键修复：提交后先处理弹窗
         await handleAnnouncements(page);
 
@@ -414,6 +392,7 @@ async function handle2FA(page) {
  */
 async function findCodeInput(page) {
     const inputSelectors = [
+        '#otp-code',
         'input[placeholder*="6位"]',
         'input[placeholder*="验证码"]',
         'input[placeholder*="数字"]',
@@ -448,6 +427,7 @@ async function clickSubmitButton(page, inputElement) {
         'button:has-text("登录")',
         'button:has-text("验证")',
         'button:has-text("确认")',
+        'button:has-text("確認")',
         'button:has-text("提交")',
         'button[type="submit"]',
         'input[type="submit"]',
@@ -529,6 +509,7 @@ async function performLogin(page) {
         timeout: 10000,
     });
 
+    assertSite(page);
     // 填写用户名
     const usernameSelectors = [
         'input[name="username"]',
@@ -596,69 +577,54 @@ async function performLogin(page) {
     await page.waitForLoadState('networkidle');
 }
 
-/**
- * 检查登录状态
- */
-/**
- * 检查登录状态
- */
-async function checkLoginStatus(page) {
-    const url = page.url();
-    console.log(`🔍 检查登录状态: ${url}`);
+function assertSite(page) {
+    const url = new URL(page.url());
+    if (url.origin !== config.MT_BASE_URL) {
+        throw new Error(`M-TEAM 跳转到了站外（${url.hostname}），请检查运行环境的网络或站点地址`);
+    }
+    return url;
+}
 
-    // 如果还在登录页面，可能登录失败
-    if (url.includes('login')) {
-        // 检查是否有错误信息
-        const errorTexts = await page.evaluate(() => {
-            const errorElements = document.querySelectorAll('.error, .alert-danger, .message-error');
-            return Array.from(errorElements).map(el => el.textContent);
-        });
-
-        if (errorTexts.length > 0) {
-            throw new Error(`登录失败: ${errorTexts.join(', ')}`);
-        }
-
-        console.log('⚠️ 检测到仍在登录页面');
+// 标题、头像和非登录页地址都可能出现在未认证的页面中。
+export async function checkLoginStatus(page) {
+    const initialUrl = assertSite(page);
+    if (initialUrl.pathname.startsWith('/login')) {
+        const errors = await page.locator('.error:visible, .alert-danger:visible, .message-error:visible').allInnerTexts();
+        if (errors.length) throw new Error(errors.join(', '));
         return false;
     }
-
-    // 检查是否有用户相关元素
-    const userIndicators = [
-        'a[href*="userdetails"]',
-        '.username',
-        '#userinfo',
-        // 可能的新版选择器
-        'div[class*="user-profile"]',
-        'span[class*="avatar"]'
-    ];
-
-    // 尝试处理遮挡的弹窗
     await handleAnnouncements(page);
 
-    // 0. 优先检查标题 (最准确)
-    // 如果标题包含 "首页" 或 "M-Team"，且 URL 不包含 login，基本就是登录了
-    try {
-        const title = await page.title();
-        if ((title.includes('M-Team') || title.includes('首頁') || title.includes('首页')) && !url.includes('login')) {
-            console.log(`✅ 登录状态确认 (标题匹配: ${title})`);
+    // SPA 可能在首屏渲染后才发出 profile 请求。
+    const deadline = Date.now() + 5000;
+    do {
+        const url = assertSite(page);
+        if (url.pathname.startsWith('/login') ||
+            await page.locator('input[type="password"]:visible, #otp-code:visible').count()) {
+            return false;
+        }
+
+        const profile = await getProfile(page);
+        if (profile) {
+            const account = config.MT_USERNAME.trim().toLowerCase();
+            if (!account.includes('@') && profile.username.toLowerCase() !== account) {
+                throw new Error('站点返回的用户名与 MT_USERNAME 不一致，请检查已保存的会话');
+            }
             return true;
         }
-    } catch (e) { }
 
-    for (const selector of userIndicators) {
-        try {
-            const element = await page.$(selector);
-            if (element) {
-                console.log(`✅ 登录状态确认 (匹配: ${selector})`);
-                return true;
-            }
-        } catch (e) { }
-    }
+        const loggedIn = await page.evaluate(username => {
+            const text = document.body.innerText;
+            if (/\[\s*(退出|登出|注销|註銷|log\s*out)\s*\]/i.test(text)) return true;
+            const links = document.querySelectorAll('a[href*="logout"], a[href*="userdetails"], a[href="/profile"]');
+            return Array.from(links).some(link => link.origin === location.origin && link.getClientRects().length &&
+                (link.pathname.includes('logout') || link.innerText.trim().toLowerCase() === username.toLowerCase()));
+        }, config.MT_USERNAME);
+        if (loggedIn) return true;
+        await page.waitForTimeout(250);
+    } while (Date.now() < deadline);
 
-    // 截图调试
-    console.log('⚠️ 未找到用户元素，当前页面标题:', await page.title());
-    await page.screenshot({ path: '/tmp/login_check_fail.png' });
-    return !url.includes('login');
+    return false;
 }
 
 /**

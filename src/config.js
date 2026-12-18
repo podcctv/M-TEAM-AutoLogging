@@ -3,6 +3,8 @@
  * 统一管理环境变量读取和验证
  */
 
+const MT_BASE_URL = 'https://kp.m-team.cc';
+
 export const config = {
     // M-TEAM 登录凭证
     MT_USERNAME: process.env.MT_USERNAME,
@@ -22,9 +24,10 @@ export const config = {
     STORAGE_PATH: process.env.STORAGE_PATH || '/app/data/session.json',
 
     // M-TEAM URL
-    MT_BASE_URL: 'https://kp.m-team.cc',
-    MT_LOGIN_URL: 'https://kp.m-team.cc/login.php',
-    MT_INDEX_URL: 'https://kp.m-team.cc/index.php',
+    MT_BASE_URL,
+    MT_LOGIN_URL: `${MT_BASE_URL}/login`,
+    MT_INDEX_URL: `${MT_BASE_URL}/index`,
+    MT_PROFILE_URL: `${MT_BASE_URL}/profile`,
 
     // 超时配置 (毫秒)
     RANDOM_DELAY_MAX: 45 * 60 * 1000,  // 随机延迟最大 45 分钟

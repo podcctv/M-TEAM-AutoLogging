@@ -4,16 +4,15 @@
  * 功能:
  * 1. 随机延迟启动 (模拟真人行为)
  * 2. 登录 M-TEAM (处理设备验证和 2FA)
- * 3. 抓取用户数据
- * 4. 发送 Telegram 通知
- * 5. 更新 GitHub Secrets (Cookie 持久化)
+ * 3. 记录连续登录天数，抓取用户数据
+ * 4. 持久化会话并发送 Telegram 通知
  */
 
 import config, { validateConfig } from './config.js';
 import auth from './auth.js';
 import scraper from './scraper.js';
 import telegram from './telegram.js';
-import github from './github_api.js';
+import { recordLogin } from './streak.js';
 
 /**
  * 随机延迟函数
@@ -66,6 +65,7 @@ async function runTask() {
     console.log('='.repeat(50));
 
     let browser = null;
+    let screenshotPath;
 
     try {
         // 验证配置
@@ -80,46 +80,44 @@ async function runTask() {
         const loginResult = await auth.login();
 
         if (!loginResult.success) {
-            throw new Error('登录失败');
+            screenshotPath = loginResult.screenshotPath;
+            throw new Error(loginResult.error);
         }
 
         browser = loginResult.browser;
         const { page, context } = loginResult;
+        const loginTime = new Date();
+        let days;
+        try {
+            days = recordLogin(config.MT_USERNAME, loginTime);
+            console.log(`🔥 连续登录成功 ${days} 天`);
+        } catch (error) {
+            console.error('⚠️ 连续登录记录保存失败:', error.message);
+        }
 
         // 抓取用户数据
         console.log('\n📍 步骤 2: 抓取用户数据');
         const userData = await scraper.scrapeUserData(page);
 
-        // 发送成功通知
-        console.log('\n📍 步骤 3: 发送 Telegram 通知');
-        await telegram.sendSuccessReport(userData);
-
-        // 保存登录状态 (本地持久化)
-        console.log('\n📍 步骤 4: 保存登录状态');
+        // 通知失败也不影响已经登录的会话与天数。
+        console.log('\n📍 步骤 3: 保存登录状态');
         try {
-            console.log('🔄 获取最终会话状态...');
-            const storageState = await context.storageState();
-
-            // 保存到本地文件
-            await auth.saveSessionState(storageState);
-
-            // 兼容性: 如果还配置了 GitHub，也尝试推一下(可选)
-            if (config.REPO_TOKEN && config.GITHUB_REPOSITORY) {
-                // ... 这里的逻辑可以保留也可以删除，为了简化我们暂时跳过，只用本地文件
-                console.log('ℹ️ 跳过 GitHub Secret 更新 (Docker 模式使用本地存储)');
-            }
-
-        } catch (saveError) {
-            console.error('❌ 状态保存失败:', saveError.message);
-            await telegram.sendMessage(`⚠️ 状态保存失败: ${saveError.message}`);
+            await auth.saveSessionState(await context.storageState());
+        } catch (error) {
+            console.error('⚠️ 状态保存失败:', error.message);
         }
+
+        console.log('\n📍 步骤 4: 发送 Telegram 通知');
+        await telegram.sendSuccessReport(userData, days, loginTime);
 
         console.log('\n🎉 本次任务执行成功');
 
     } catch (error) {
         console.error('\n❌ 执行失败:', error.message);
+        // 浏览器交给任务时已经验证了登录，后续错误不能再报成登录失败。
+        if (browser) return;
         try {
-            await telegram.sendErrorNotice(error.message);
+            await telegram.sendErrorNotice(error.message, screenshotPath);
         } catch (notifyError) {
             console.error('⚠️ 发送错误通知失败:', notifyError.message);
         }
